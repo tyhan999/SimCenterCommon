@@ -65,9 +65,16 @@ SimCenterMapcanvasWidget::SimCenterMapcanvasWidget(const QString &name, QGISVisu
 
     connect( legendTreeView, &QAbstractItemView::clicked, this, &SimCenterMapcanvasWidget::layerTreeViewClicked );
     connect( legendTreeView, &QAbstractItemView::doubleClicked, qGISApp, &QgisApp::layerTreeViewDoubleClicked );
-    connect( legendTreeView->selectionModel(), &QItemSelectionModel::currentChanged, qGISApp, &QgisApp::updateNewLayerInsertionPoint );
-    connect( legendTreeView->selectionModel(), &QItemSelectionModel::selectionChanged,
-             qGISApp, &QgisApp::legendLayerSelectionChanged );
+    // QGIS4/Qt6 migration (OpenSRA): legendTreeView is a SECOND QgsLayerTreeView sharing QgisApp's
+    // model. On layer removal its selectionModel emits currentChanged/selectionChanged for the
+    // node being deleted; re-invoking QgisApp's own slots (which read QgisApp's internal layer-tree
+    // view) on that dangling node crashes (0xC0000005 in QgisApp::updateNewLayerInsertionPoint /
+    // layerTreeInsertionPoint). QgisApp's own view already drives these with correct timing, and the
+    // embedded read-only viz has no "insert new layer here" workflow, so these two connections are
+    // unneeded. Disabled to fix the startup crash. See OpenSRAFrontEnd/MIGRATION_NOTES.md.
+    // connect( legendTreeView->selectionModel(), &QItemSelectionModel::currentChanged, qGISApp, &QgisApp::updateNewLayerInsertionPoint );
+    // connect( legendTreeView->selectionModel(), &QItemSelectionModel::selectionChanged,
+    //          qGISApp, &QgisApp::legendLayerSelectionChanged );
 
     //connect( legendTreeView, &QgsLayerTreeView::currentLayerChanged, qGISApp, &QgisApp::onActiveLayerChanged );
     //    connect( legendTreeView->selectionModel(), &QItemSelectionModel::selectionChanged,
