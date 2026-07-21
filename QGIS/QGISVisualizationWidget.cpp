@@ -1167,8 +1167,10 @@ int QGISVisualizationWidget::createCustomClassBreakRenderer(const QString attrNa
     // qgsclassificationcustom
     QString methodId = "Custom";
     // QgsClassificationMethod *method = QgsApplication::classificationMethodRegistry()->method(methodId);
+    // QGIS 4: registry returns an OWNING unique_ptr, and setClassificationMethod() takes
+    // ownership — release() to hand it over, or the method is freed on scope exit and the
+    // first canvas repaint after the renderer is installed crashes (use-after-free)
     auto methodPtr = QgsApplication::classificationMethodRegistry()->method(methodId);
-    QgsClassificationMethod* method = methodPtr.get();  // non-owning
     
 
     QgsRangeList rngList;
@@ -1219,8 +1221,8 @@ int QGISVisualizationWidget::createCustomClassBreakRenderer(const QString attrNa
 
     QgsGraduatedSymbolRenderer* renderer = new QgsGraduatedSymbolRenderer(attrName,rngList);
 
-    // set method to renderer
-    renderer->setClassificationMethod(method);
+    // set method to renderer (renderer takes ownership)
+    renderer->setClassificationMethod(methodPtr.release());
 
     // create and set new renderer
     renderer->setClassAttribute(attrName);
@@ -1249,16 +1251,17 @@ void QGISVisualizationWidget::createPrettyGraduatedRenderer(const QString attrNa
 
     QString methodId = "Pretty";
     // QgsClassificationMethod *method = QgsApplication::classificationMethodRegistry()->method(methodId);
+    // QGIS 4: registry returns an OWNING unique_ptr and setClassificationMethod() takes
+    // ownership — release() to hand it over (use-after-free otherwise, see above)
     auto methodPtr = QgsApplication::classificationMethodRegistry()->method(methodId);
-    QgsClassificationMethod* method = methodPtr.get();  // non-owning
 
     QgsGraduatedSymbolRenderer* renderer = new QgsGraduatedSymbolRenderer(attrName);
 
     if(symbol != nullptr)
         renderer->setSourceSymbol(symbol);
 
-    // set method to renderer
-    renderer->setClassificationMethod(method);
+    // set method to renderer (renderer takes ownership)
+    renderer->setClassificationMethod(methodPtr.release());
 
     // create and set new renderer
     renderer->setClassAttribute(attrName);
