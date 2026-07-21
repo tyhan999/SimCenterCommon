@@ -51,6 +51,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 // Test to delete end
 
 #include <qgsuserprofilemanager.h>
+#include <qgsexception.h>
 #include <qgslayertreeutils.h>
 #include <qgslayertreeview.h>
 #include <qgisapp.h>
@@ -1593,13 +1594,29 @@ void QGISVisualizationWidget::zoomToLayer(QgsMapLayer* layer)
       // QGIS 4 (Qt6) removed implicit CRS reprojection from setExtent() and layer->extent();
       // coordinates must be explicitly transformed to the canvas CRS before use.
       
+      // An empty/unpopulated layer reports a null extent, and QGIS 4's strict
+      // transformBoundingBox() throws QgsCsException ("Could not transform bounding
+      // box to target CRS") for extents that are not plausible source coordinates.
+      // Guard both cases and skip the zoom instead of surfacing an error.
       QgsRectangle extent = layer->extent();
-      auto canvasCrs = qgis->mapCanvas()->mapSettings().destinationCrs();
-      if (layer->crs() != canvasCrs) {
-          QgsCoordinateTransform transform(layer->crs(), canvasCrs, QgsProject::instance());
-          extent = transform.transformBoundingBox(extent);
+      bool extentUsable = !extent.isNull();
+      if (extentUsable) {
+          auto canvasCrs = qgis->mapCanvas()->mapSettings().destinationCrs();
+          if (layer->crs() != canvasCrs) {
+              try {
+                  QgsCoordinateTransform transform(layer->crs(), canvasCrs, QgsProject::instance());
+                  extent = transform.transformBoundingBox(extent);
+              } catch (const QgsCsException &e) {
+                  qDebug() << "zoomToLayer: cannot transform extent of layer" << layer->name()
+                           << "to canvas CRS, skipping zoom:" << e.what();
+                  extentUsable = false;
+              }
+          }
+      } else {
+          qDebug() << "zoomToLayer: layer" << layer->name() << "has an empty extent, skipping zoom";
       }
-      qgis->mapCanvas()->setExtent(extent);
+      if (extentUsable)
+          qgis->mapCanvas()->setExtent(extent);
 #else
       qgis->mapCanvas()->setExtent(layer->extent());
 #endif
