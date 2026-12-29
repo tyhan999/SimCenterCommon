@@ -114,10 +114,16 @@ public:
 
     void removeLayer(QgsMapLayer* layer);
 
+    // cancel and wait for any in-progress render on all map canvases
+    void stopAllRendering(void);
+
     SimCenterMapcanvasWidget* getMapViewWidget(const QString& name);
 
     void markDirty();
   
+    // message for when coordinates cannot be converted between two coordinate systems (QgsCsException)
+    static QString transformErrorMessage(const QString& name);
+
     void zoomToFullExtent(void);    
     void zoomToExtent(QgsRectangle zoomRectangle);
     void zoomToActiveLayer(void);

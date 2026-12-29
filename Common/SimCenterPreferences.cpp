@@ -52,6 +52,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QProcessEnvironment>
+#include <QSet>
 #include <QGridLayout>
 #include <Utils/FileOperations.h>
 
@@ -64,6 +65,38 @@ SimCenterPreferences::getInstance(QWidget *parent) {
 }
 
 SimCenterPreferences *SimCenterPreferences::theInstance = 0;
+
+//
+// Environment overrides for CI to take env settings ove QSettings and the Preferences dialog:
+//   SIMCENTER_PYTHON, SIMCENTER_OPENSEES, SIMCENTER_DAKOTA,
+//   SIMCENTER_BACKEND (legacy name SIMCENTER_Backend still accepted), SIMCENTER_WORKDIR
+// Returns an empty string if not set. Reports each variable used once, and warns
+// if checkExists and the path does not exist.
+//
+
+static QString
+envOverride(const char *name, const char *legacyName = nullptr, bool checkExists = true)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QString usedName(name);
+    QString value = env.value(name).trimmed();
+    if (value.isEmpty() && legacyName != nullptr) {
+        usedName = legacyName;
+        value = env.value(legacyName).trimmed();
+    }
+    if (value.isEmpty())
+        return value;
+
+    static QSet<QString> reported;
+    if (!reported.contains(usedName)) {
+        reported.insert(usedName);
+        if (checkExists && !QFileInfo::exists(value))
+            qWarning() << "SimCenterPreferences:" << usedName << "is set but path does not exist:" << value;
+        else
+            qDebug() << "SimCenterPreferences: using" << usedName << "=" << value;
+    }
+    return value;
+}
 
 SimCenterPreferences::SimCenterPreferences(QWidget *parent) 
     : QDialog(parent)
@@ -599,6 +632,16 @@ SimCenterPreferences::~SimCenterPreferences()
 
 }
 
+void
+SimCenterPreferences::setDefaultAllocation(QString &userAllocation) {
+
+    QString currentVersion = QCoreApplication::applicationVersion();
+
+    QSettings settingsCommon("SimCenter", "Common");
+    QSettings settingsApp("SimCenter", QCoreApplication::applicationName());
+    allocation->setText(userAllocation);
+    settingsCommon.setValue("allocation", allocation->text().trimmed());
+}
 
 void
 SimCenterPreferences::savePreferences(bool) {
@@ -610,12 +653,8 @@ SimCenterPreferences::savePreferences(bool) {
 
     settingsCommon.setValue("allocation", allocation->text().trimmed());
     
-#ifdef USE_SIMCENTER_PYTHON
     settingsApp.setValue("pythonExePath", python->text().trimmed());
-#else
-    settingsApp.setValue("pythonExePath", python->text().trimmed());
-    qDebug() << "reset: pythonExePath: " << python->text().trimmed();
-#endif
+    qDebug() << "save settingsApp: pythonExePath: " << python->text().trimmed();
 
     settingsApp.setValue("version", currentVersion);
     settingsApp.setValue("appDir", appDir->text().trimmed());
@@ -664,10 +703,10 @@ SimCenterPreferences::resetPreferences(bool) {
     QString pythonPath = this->getDefaultPython();
     python->setText(pythonPath);
     
-#ifdef USE_SIMCENTER_PYTHON    
     settingsApplication.setValue("pythonExePath", pythonPath);
-#else
-    settingsApplication.setValue("pythonExePath", pythonPath);
+#ifdef USE_SIMCENTER_PYTHON
+    settingsApplication.setValue("customPython", false);
+    customPythonCheckBox->setChecked(false);
 #endif
 
     QString currentVersion = QCoreApplication::applicationVersion();
@@ -955,15 +994,20 @@ SimCenterPreferences::getPython(void) {
     QSettings settingsApplication("SimCenter", QCoreApplication::applicationName());
     QString pythonPath;
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    QString scPython = env.value("SIMCENTER_PYTHON","None");
-
-    if (scPython != "None") {
+    QString scPython = envOverride("SIMCENTER_PYTHON");
+    if (!scPython.isEmpty()) {
       qDebug() << "SimCenterPreferences::getPython - scPython: " << scPython;      
       return scPython;
     }
 
 #ifdef USE_SIMCENTER_PYTHON
+    // Custom unchecked: always use the default (bundled) python
+    if (!settingsApplication.value("customPython", false).toBool()) {
+        pythonPath = this->getDefaultPython();
+        qDebug() << "SimCenterPreferences::getPython - default: " << pythonPath;
+        return pythonPath;
+    }
+
     QVariant  pythonPathVariant = settingsApplication.value("pythonExePath");
     if (!pythonPathVariant.isValid()) {
             pythonPath = this->getDefaultPython();
@@ -982,6 +1026,7 @@ SimCenterPreferences::getPython(void) {
 #endif
     
     qDebug() << "SimCenterPreferences::getPython: " << pythonPathVariant.toString();
+    
     return pythonPathVariant.toString();
 }
 
@@ -989,9 +1034,8 @@ SimCenterPreferences::getPython(void) {
 QString
 SimCenterPreferences::getOpenSees(void) {
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString scOpenSees = env.value("SIMCENTER_OPENSEES","None");
-    if (scOpenSees != "None") {
+    QString scOpenSees = envOverride("SIMCENTER_OPENSEES");
+    if (!scOpenSees.isEmpty()) {
       return scOpenSees.trimmed();
     }
     
@@ -1016,9 +1060,8 @@ SimCenterPreferences::getDakota(void) {
     QSettings settingsApplication("SimCenter", QCoreApplication::applicationName());
     QString thePath;
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString scDakota = env.value("SIMCENTER_DAKOTA","None");
-    if (scDakota != "None") {
+    QString scDakota = envOverride("SIMCENTER_DAKOTA");
+    if (!scDakota.isEmpty()) {
       return scDakota;
     }
     
@@ -1055,9 +1098,8 @@ QString
 SimCenterPreferences::getAppDir(void) {
 
     //Default appDir is the location of the application
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString scBackend = env.value("SIMCENTER_Backend","None");
-    if (scBackend != "None") {
+    QString scBackend = envOverride("SIMCENTER_BACKEND", "SIMCENTER_Backend");
+    if (!scBackend.isEmpty()) {
       return scBackend;
     }
   
@@ -1080,12 +1122,6 @@ SimCenterPreferences::getAppDir(void) {
 QString
 SimCenterPreferences::getRemoteAppDir(void) {
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString workDir = env.value("SIMCENTER_WORKDIR","None");
-    if (workDir != "None") {
-      return workDir;
-    }
-
     QString remoteDir = this->getDefaultRemoteAppDir();
 
     //If custom is checked we will try to get the custom app dir defined
@@ -1096,7 +1132,7 @@ SimCenterPreferences::getRemoteAppDir(void) {
 	
 	// if not set, use default & set default as application directory
 	if (!remoteBackendDirVariant.isValid()) {
-	  QString remoteBackendDirLocation = QString("/work2/00477/tg457427/stampede3/SimCenterBackendApplications/v26.05.26");
+	  QString remoteBackendDirLocation = QString("/work2/00477/tg457427/stampede3/SimCenterBackendApplications/v26.10");
 
 	  settingsApplication.setValue("remoteBackendDir", remoteBackendDirLocation);
 	  return remoteBackendDirLocation;
@@ -1162,9 +1198,8 @@ SimCenterPreferences::getRemoteAgaveAppVersion(void) {
 QString
 SimCenterPreferences::getLocalWorkDir(void) {
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString workDir = env.value("SIMCENTER_WORKDIR","None");
-    if (workDir != "None") {
+    QString workDir = envOverride("SIMCENTER_WORKDIR", nullptr, false);
+    if (!workDir.isEmpty()) {
       QDir workingDir(workDir);
       if (!workingDir.exists())
 	workingDir.mkpath("./LocalWorkDir");
@@ -1192,9 +1227,8 @@ QString
 SimCenterPreferences::getRemoteWorkDir(void) {
 
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString workDir = env.value("SIMCENTER_WORKDIR","None");
-    if (workDir != "None") {
+    QString workDir = envOverride("SIMCENTER_WORKDIR", nullptr, false);
+    if (!workDir.isEmpty()) {
       QDir workingDir(workDir);
       if (!workingDir.exists())
 	workingDir.mkpath("./RemoteWorkDir");
@@ -1245,7 +1279,7 @@ SimCenterPreferences::getDefaultAgaveAppVersion(void) {
 
     QString remoteVersion = QString("2.0.0");    
     if (appName == QString("R2D")) {
-      remoteVersion = QString("2.0.0");
+      remoteVersion = QString("2.1.0");
     }
         
     return remoteVersion;
@@ -1255,7 +1289,7 @@ SimCenterPreferences::getDefaultAgaveAppVersion(void) {
 QString
 SimCenterPreferences::getDefaultRemoteAppDir(void) {
 
-  QString remoteBackendDirLocation = QString("/work2/00477/tg457427/stampede3/SimCenterBackendApplications/v26.05.26");
+  QString remoteBackendDirLocation = QString("/work2/00477/tg457427/stampede3/SimCenterBackendApplications/v26.10");
 
   return remoteBackendDirLocation;
 }
@@ -1265,9 +1299,8 @@ SimCenterPreferences::getDefaultRemoteAppDir(void) {
 QString
 SimCenterPreferences::getDefaultOpenSees(void) {
 
-  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-  QString scOpenSees = env.value("SIMCENTER_OPENSEES","None");
-  if (scOpenSees != "None") {
+  QString scOpenSees = envOverride("SIMCENTER_OPENSEES");
+  if (!scOpenSees.isEmpty()) {
     return scOpenSees;
   }
     
@@ -1308,9 +1341,8 @@ SimCenterPreferences::getDefaultDakota(void) {
   
     QString currentAppDir = QCoreApplication::applicationDirPath();
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();    
-    QString scDakota = env.value("SIMCENTER_DAKOTA","None");
-    if (scDakota != "None") {
+    QString scDakota = envOverride("SIMCENTER_DAKOTA");
+    if (!scDakota.isEmpty()) {
       return scDakota;
     }
     
@@ -1350,9 +1382,8 @@ SimCenterPreferences::getDefaultDakota(void) {
 QString
 SimCenterPreferences::getDefaultPython(void) {
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();  
-    QString scPython = env.value("SIMCENTER_PYTHON","None");
-    if (scPython != "None") {
+    QString scPython = envOverride("SIMCENTER_PYTHON");
+    if (!scPython.isEmpty()) {
       return scPython;
     }
 

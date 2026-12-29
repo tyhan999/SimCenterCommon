@@ -40,7 +40,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include "PopUpWidget.h"
 #include "SimCenterMapcanvasWidget.h"
 #include "GISSelectable.h"
-#include <QPixMap>
+#include <QPixmap>
 #include <QPainter>
 #include <QLinearGradient>
 #include <QSplashScreen>
@@ -56,6 +56,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <qgslayertreeview.h>
 #include <qgisapp.h>
 #include <qgsmaplayer.h>
+#include <qgsexception.h>
 #include <qgslayertree.h>
 #include <qgslayertreemodel.h>
 #include <qgslayertreenode.h>
@@ -99,6 +100,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <QResizeEvent>
 #include <QSplitter>
 #include <QTimer>
+#include <QApplication>
 #include <Utils/FileOperations.h>
 
 QGISVisualizationWidget::QGISVisualizationWidget(QMainWindow *parent) : VisualizationWidget(parent)
@@ -169,6 +171,15 @@ QGISVisualizationWidget::QGISVisualizationWidget(QMainWindow *parent) : Visualiz
 
     
     qgis->setObjectName( QStringLiteral( "QgisApp" ) );
+
+    // Newer QGIS versions show a welcome screen on top of the map. The class is
+    // private to QGIS, so look it up by name
+    const auto qgisWidgets = qgis->findChildren<QWidget *>();
+    for (QWidget *child : qgisWidgets) {
+        if (child->inherits("QgsWelcomeScreen"))
+            child->hide();
+    }
+
     qgis->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     // QGIS's many toolbars produce a large minimum size hint. As an embedded
     // widget, it must be allowed to shrink so the map canvas follows its host.
@@ -359,7 +370,16 @@ QGISVisualizationWidget::QGISVisualizationWidget(QMainWindow *parent) : Visualiz
 
 QGISVisualizationWidget::~QGISVisualizationWidget()
 {
-    // QgsApplication::exitQgis(); To do... call this last so it does not cause a crash
+    if (qgis == nullptr)
+        return;
+
+    // Remove the layers while QGIS is still intact, it reacts to them being removed
+    this->stopAllRendering();
+    QgsProject::instance()->clear();
+
+    // Delete QGIS before our other children, as it also deletes the layer tree view
+    // that we moved into our own layout. Its destructor calls QgsApplication::exitQgis()
+    delete qgis;
 }
 
 
@@ -449,6 +469,13 @@ void QGISVisualizationWidget::turnOnSelectionTool()
   qgis->actionSelect()->trigger();
 }
 
+QString QGISVisualizationWidget::transformErrorMessage(const QString& name)
+{
+    return "Error, could not convert the coordinates of " + name + ". The files needed for its coordinate system "
+           "may not be on this computer. Connect to the internet so that they can be downloaded, then restart and try again.";
+}
+
+
 void QGISVisualizationWidget::zoomToFullExtent(void)
 {
     auto mapCanvas = qgis->mapCanvas();
@@ -469,7 +496,12 @@ void QGISVisualizationWidget::zoomToExtent(QgsRectangle zoomRectangle)
     QgsCoordinateReferenceSystem src("EPSG:4326");
     if (src != canvasCrs) {
         QgsCoordinateTransform transform(src, canvasCrs, QgsProject::instance());
-        zoomRectangle = transform.transformBoundingBox(zoomRectangle);
+        try {
+            zoomRectangle = transform.transformBoundingBox(zoomRectangle);
+        } catch (const QgsCsException &) {
+            this->errorMessage(transformErrorMessage("the area to zoom to"));
+            return;
+        }
     }
 #endif
     mapCanvas->setExtent(zoomRectangle);
@@ -499,9 +531,13 @@ void QGISVisualizationWidget::zoomToActiveLayer(void)
     QgsCoordinateTransform transform(srcCrs, destCrs, QgsProject::instance());
 
     // Transform the extent from EPSG 4326 to EPSG 3857
-    QgsRectangle extent3857 = transform.transform(extent);
-
-    mapCanvas->setExtent(extent3857);
+    try {
+        QgsRectangle extent3857 = transform.transform(extent);
+        mapCanvas->setExtent(extent3857);
+    } catch (const QgsCsException &) {
+        this->errorMessage(transformErrorMessage("layer " + activeLayer->name()));
+        return;
+    }
     
     mapCanvas->refresh();
 }
@@ -1188,6 +1224,9 @@ void QGISVisualizationWidget::removeLayerGroup(const QString& name)
     // Get the layers recursively
     auto layerList = lyrGroup->findLayers();
 
+    // stop any in-flight render before the layers are deleted
+    this->stopAllRendering();
+
     // When all layers are removed from the group the group will disappear
     for(auto&& it : layerList)
         this->removeLayer(it->layer());
@@ -1591,6 +1630,9 @@ void QGISVisualizationWidget::clear(void)
 
     const QList<QgsMapLayer *> selectedLayers = qgis->layerTreeView()->selectedLayersRecursive();
 
+    // stop any in-flight render before the layers are deleted
+    this->stopAllRendering();
+
     for(auto&& it: selectedLayers)
         this->removeLayer(it);
 
@@ -1616,6 +1658,10 @@ void QGISVisualizationWidget::removeLayer(QgsMapLayer* layer)
 
     this->deregisterLayerForSelection(layer->id());
 
+    // removeMapLayer() deletes the layer immediately; a parallel render job still
+    // holding a pointer to it will crash in QgsMapRendererCache when it finishes
+    this->stopAllRendering();
+
     /*
     auto layerTreeView = qgis->layerTreeView();
     layerTreeView->setCurrentLayer(layer);
@@ -1630,6 +1676,18 @@ void QGISVisualizationWidget::removeLayer(QgsMapLayer* layer)
     // Remove the empty groups
     qgis->layerTreeView()->layerTreeModel()->rootGroup()->removeChildrenGroupWithoutLayers();
     
+}
+
+
+void QGISVisualizationWidget::stopAllRendering(void)
+{
+    // main canvas plus any extra canvases made by getMapViewWidget(), which may
+    // have been reparented into results tabs so are not necessarily our children
+    const auto widgets = QApplication::allWidgets();
+    for (QWidget *w : widgets) {
+        if (auto canvas = qobject_cast<QgsMapCanvas*>(w))
+            canvas->stopRendering();   // cancels the job and waits for it
+    }
 }
 
 
@@ -1976,9 +2034,12 @@ QgsPointXY QGISVisualizationWidget::getPointFromScreenCoord(const QPoint& point,
     auto crs = QgsCoordinateReferenceSystem(QStringLiteral("EPSG:4326"));
     QgsCoordinateTransform ct(canvas->mapSettings().destinationCrs(), crs, canvas->mapSettings().transformContext());
 
-    const QgsPointXY transformedPoint = ct.transform( pointXY );
-
-    return transformedPoint;
+    try {
+        return ct.transform( pointXY );
+    } catch (const QgsCsException &) {
+        this->errorMessage(transformErrorMessage("the point on the map"));
+        return QgsPointXY();
+    }
 }
 
 
@@ -1987,7 +2048,13 @@ QgsPointXY QGISVisualizationWidget::getScreenCoordFromPoint(const QgsPointXY& po
     auto crs = QgsCoordinateReferenceSystem(QStringLiteral("EPSG:4326"));
     QgsCoordinateTransform ct(crs, canvas->mapSettings().destinationCrs(), canvas->mapSettings().transformContext());
 
-    const QgsPointXY transformedPoint = ct.transform(point);
+    QgsPointXY transformedPoint;
+    try {
+        transformedPoint = ct.transform(point);
+    } catch (const QgsCsException &) {
+        this->errorMessage(transformErrorMessage("the point on the map"));
+        return QgsPointXY();
+    }
 
     auto screenPointXY = canvas->mapSettings().mapToPixel().transform(transformedPoint);
 
@@ -2061,7 +2128,12 @@ int  QGISVisualizationWidget::joinLayers(const QgsVectorLayer* left, QgsVectorLa
         while (lhsFeatures.nextFeature(lhsFeat))
         {
             auto geom = lhsFeat.geometry();
-            geom.get()->transform(coordTrans);
+            try {
+                geom.get()->transform(coordTrans);
+            } catch (const QgsCsException &) {
+                errMsg = transformErrorMessage("layer " + left->name());
+                return -1;
+            }
             lhsFeat.setGeometry(geom);
             lhsFeatVec.push_back(lhsFeat);
         }

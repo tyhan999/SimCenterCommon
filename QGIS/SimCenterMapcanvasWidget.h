@@ -1,12 +1,12 @@
 #ifndef SimCenterMapcanvasWidget_H
 #define SimCenterMapcanvasWidget_H
 
-#include <QWidget>
 #include <QPointer>
-#include <qgsappmaptools.h>
+#include <QWidget>
 #include <qgsfeatureid.h>
 
 class QgsMapCanvas;
+class QgsMapTool;
 class QgsVectorLayer;
 class QgsLayerTreeNode;
 class QgsLayerTree;
@@ -20,6 +20,7 @@ class SimCenterMapcanvasWidget : public QWidget
     Q_OBJECT
 public:
     explicit SimCenterMapcanvasWidget(const QString &name, QGISVisualizationWidget *mainVisWidget);
+    ~SimCenterMapcanvasWidget() override;
 
     QgsMapCanvas *mapCanvas();
 
@@ -77,7 +78,13 @@ private:
     // later layer-tree click from dereferencing that deleted QObject.
     QPointer<QgsVectorLayer> currentLayer;
 
-    std::unique_ptr<QgsAppMapTools> mMapTools;
+    // The canvas is the QObject parent of the tools
+    QPointer<QgsMapTool> panTool;
+    QPointer<QgsMapTool> identifyTool;
+    QPointer<QgsMapTool> selectFeaturesTool;
+    QPointer<QgsMapTool> selectPolygonTool;
+    QPointer<QgsMapTool> selectFreehandTool;
+    QPointer<QgsMapTool> selectRadiusTool;
 
     QgsFeatureIds selectedIds;
     QgsFeatureIds deselectedIds;
