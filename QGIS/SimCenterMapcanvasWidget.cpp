@@ -190,7 +190,7 @@ void SimCenterMapcanvasWidget::showAnnotations(bool show)
 
 void SimCenterMapcanvasWidget::clear(void)
 {
-    currentLayer = nullptr;
+    setCurrentLayer(nullptr);
     selectedIds.clear();
     deselectedIds.clear();
     //    rootNode->clear();
@@ -253,14 +253,16 @@ void SimCenterMapcanvasWidget::enablePanTool(void)
 
 void SimCenterMapcanvasWidget::setCurrentLayer(QgsVectorLayer* layer)
 {
-    if(currentLayer != nullptr)
-        disconnect(currentLayer,&QgsVectorLayer::selectionChanged,this, &SimCenterMapcanvasWidget::selectionChanged);
+    if (!currentLayer.isNull())
+        disconnect(currentLayer.data(), &QgsVectorLayer::selectionChanged,
+                   this, &SimCenterMapcanvasWidget::selectionChanged);
 
     currentLayer = layer;
-    thisMapCanvas->setCurrentLayer(currentLayer);
+    thisMapCanvas->setCurrentLayer(currentLayer.data());
 
     if(layer != nullptr)
-        connect(currentLayer,&QgsVectorLayer::selectionChanged,this, &SimCenterMapcanvasWidget::selectionChanged);
+        connect(currentLayer.data(), &QgsVectorLayer::selectionChanged,
+                this, &SimCenterMapcanvasWidget::selectionChanged);
 }
 
 

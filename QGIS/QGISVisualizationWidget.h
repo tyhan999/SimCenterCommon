@@ -54,6 +54,9 @@ class SimCenterMapcanvasWidget;
 
 class QMainWindow;
 class QComboBox;
+class QResizeEvent;
+class QSplitter;
+class QWidget;
 
 class QgsRasterLayer;
 class QgisApp;
@@ -187,6 +190,9 @@ public slots:
     void zoomToLayer(const QString layerID);
     void zoomToLayer(QgsMapLayer* layer);
 
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+
 private:
     QgsLayerTreeView* layerTreeView = nullptr;
     QgsMapLayer* baseMapLayer = nullptr;
@@ -194,8 +200,16 @@ private:
     void moveLayerToBottom(const QString& layerID);
 
     QPointer<QgisApp> qgis;
+    QPointer<QSplitter> mainSplitter;
+    QPointer<QWidget> controlsPane;
 
     QComboBox* baseMapCombo = nullptr;
+
+    void queueResponsiveLayoutUpdate();
+    void updateResponsiveLayout();
+    void hideBrowserLayersDocks();
+    bool responsiveLayoutUpdatePending = false;
+    bool userAdjustedControlsPane = false;
 
     void testVectorLayer();
     SimCenterMapcanvasWidget* testNewMapCanvas();
